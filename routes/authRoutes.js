@@ -2,6 +2,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const Staff = require('../models/Staff');
 const Attendance = require('../models/Attendance');
+const AttendanceChangeLog = require('../models/AttendanceChangeLog');
 const Customer = require('../models/Customer');
 const Booking = require('../models/Booking');
 const Contact = require('../models/Contact');
@@ -689,26 +690,110 @@ router.get('/monthly-attendance', async (req, res) => {
 });
 
 
+// Helper: Resolve who made an attendance change from JWT Bearer token
+const resolveCallerInfo = async (req) => {
+    const fallback = {
+        staffId: null,
+        name: req.body?.changedByName || 'Unknown User',
+        eNo: req.body?.changedByENo || '',
+        email: req.body?.changedByEmail || '',
+        role: req.body?.changedByRole || '',
+    };
+    try {
+        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+            const token = req.headers.authorization.split(' ')[1];
+            if (token && token !== 'null' && token !== 'undefined') {
+                const decoded = jwt.decode(token);
+                if (decoded && decoded.id) {
+                    const caller = await Staff.findById(decoded.id).select('fullName eNo email role').lean();
+                    if (caller) {
+                        return {
+                            staffId: caller._id,
+                            name: caller.fullName || fallback.name,
+                            eNo: caller.eNo || '',
+                            email: caller.email || '',
+                            role: caller.role || '',
+                        };
+                    }
+                }
+            }
+        }
+    } catch (err) {
+        console.warn('Resolve caller info error:', err);
+    }
+    return fallback;
+};
+
+// Helper: Safely persist an attendance change log without disrupting main operations
+const logAttendanceChange = async ({ action, changedBy, targetUser, attendanceId, attendanceDate, changes = [], summary = '' }) => {
+    try {
+        await AttendanceChangeLog.create({
+            action,
+            changedBy,
+            targetUser,
+            attendanceId: attendanceId ? String(attendanceId) : '',
+            attendanceDate: attendanceDate || getLocalDateStr(),
+            changes,
+            summary,
+        });
+    } catch (logErr) {
+        console.error('Failed to write attendance change log:', logErr);
+    }
+};
+
+// @desc    Get attendance change logs (newest first)
+// @route   GET /api/auth/attendance-change-logs
+// @access  Admin / SuperAdmin
+router.get('/attendance-change-logs', async (req, res) => {
+    try {
+        const { startDate, endDate, action, search, limit } = req.query;
+        const query = {};
+
+        if (action && action !== 'all') {
+            query.action = action;
+        }
+
+        if (startDate || endDate) {
+            query.attendanceDate = {};
+            if (startDate) query.attendanceDate.$gte = String(startDate);
+            if (endDate) query.attendanceDate.$lte = String(endDate);
+        }
+
+        if (search && String(search).trim()) {
+            const regex = new RegExp(String(search).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+            query.$or = [
+                { 'changedBy.name': regex },
+                { 'changedBy.eNo': regex },
+                { 'targetUser.name': regex },
+                { 'targetUser.eNo': regex },
+                { attendanceDate: regex },
+                { summary: regex },
+            ];
+        }
+
+        const parsedLimit = Math.min(Math.max(parseInt(limit, 10) || 200, 1), 1000);
+        const logs = await AttendanceChangeLog.find(query)
+            .sort({ createdAt: -1 })
+            .limit(parsedLimit)
+            .lean();
+
+        res.json(logs);
+    } catch (error) {
+        console.error('Fetch attendance change logs error:', error);
+        res.status(500).json({ message: 'Failed to fetch attendance change logs' });
+    }
+});
+
 // @desc    Update attendance log by ID (or create if synthetic ID for staff member)
 // @route   PUT /api/auth/attendance/:id
 // @access  SuperAdmin and Admin
 router.put('/attendance/:id', async (req, res) => {
     try {
-        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-            try {
-                const token = req.headers.authorization.split(' ')[1];
-                if (token && token !== 'null' && token !== 'undefined') {
-                    const decoded = jwt.decode(token);
-                    if (decoded && decoded.id) {
-                        const caller = await Staff.findById(decoded.id).select('role');
-                        const callerRole = (caller?.role || '').toLowerCase();
-                        if (caller && callerRole !== 'superadmin' && callerRole !== 'admin') {
-                            return res.status(403).json({ message: 'Only Admin and SuperAdmin can edit attendance records' });
-                        }
-                    }
-                }
-            } catch (authErr) {
-                console.warn('Attendance edit auth check error:', authErr);
+        const callerInfo = await resolveCallerInfo(req);
+        if (callerInfo.staffId) {
+            const callerRole = (callerInfo.role || '').toLowerCase();
+            if (callerRole !== 'superadmin' && callerRole !== 'admin') {
+                return res.status(403).json({ message: 'Only Admin and SuperAdmin can edit attendance records' });
             }
         }
 
@@ -739,8 +824,38 @@ router.put('/attendance/:id', async (req, res) => {
                 status: status || 'Clocked In'
             });
 
+            const createdChanges = [
+                { field: 'Clock In', oldValue: '-', newValue: `${attendance.date} ${attendance.clockInTime}` },
+                { field: 'Clock Out', oldValue: '-', newValue: `${attendance.clockOutDate || attendance.date} ${attendance.clockOutTime}` },
+                { field: 'Status', oldValue: '-', newValue: attendance.status },
+            ];
+            await logAttendanceChange({
+                action: 'Record Created',
+                changedBy: callerInfo,
+                targetUser: {
+                    staffId: attendance.staffId || null,
+                    name: attendance.fullName,
+                    eNo: attendance.eNo,
+                    email: attendance.email,
+                },
+                attendanceId: attendance._id,
+                attendanceDate: attendance.date,
+                changes: createdChanges,
+                summary: `Created attendance record (${attendance.clockInTime} - ${attendance.clockOutTime})`,
+            });
+
             return res.json({ message: 'Attendance record created successfully', attendance });
         }
+
+        // Capture previous values before mutation for Change Log
+        const prev = {
+            date: attendance.date || '',
+            clockInTime: attendance.clockInTime || '',
+            clockOutDate: attendance.clockOutDate || '',
+            clockOutTime: attendance.clockOutTime || '',
+            status: attendance.status || '',
+            approvedBySuperAdmin: !!attendance.approvedBySuperAdmin,
+        };
 
         if (date !== undefined) attendance.date = date;
         if (clockInDate !== undefined) attendance.date = clockInDate;
@@ -751,9 +866,78 @@ router.put('/attendance/:id', async (req, res) => {
         if (req.body.approvedBySuperAdmin !== undefined) {
             attendance.approvedBySuperAdmin = req.body.approvedBySuperAdmin;
             attendance.approvedAt = req.body.approvedBySuperAdmin ? new Date() : null;
+            attendance.approvedBy = req.body.approvedBySuperAdmin ? callerInfo.name : '';
         }
 
         await attendance.save();
+
+        // Build diff of changed fields
+        const timeOrStatusChanges = [];
+        if (prev.date !== (attendance.date || '')) {
+            timeOrStatusChanges.push({ field: 'Clock-In Date', oldValue: prev.date || '-', newValue: attendance.date || '-' });
+        }
+        if (prev.clockInTime !== (attendance.clockInTime || '')) {
+            timeOrStatusChanges.push({ field: 'Clock-In Time', oldValue: prev.clockInTime || '-', newValue: attendance.clockInTime || '-' });
+        }
+        if (prev.clockOutDate !== (attendance.clockOutDate || '')) {
+            timeOrStatusChanges.push({ field: 'Clock-Out Date', oldValue: prev.clockOutDate || '-', newValue: attendance.clockOutDate || '-' });
+        }
+        if (prev.clockOutTime !== (attendance.clockOutTime || '')) {
+            timeOrStatusChanges.push({ field: 'Clock-Out Time', oldValue: prev.clockOutTime || '-', newValue: attendance.clockOutTime || '-' });
+        }
+        if (prev.status !== (attendance.status || '')) {
+            timeOrStatusChanges.push({ field: 'Status', oldValue: prev.status || '-', newValue: attendance.status || '-' });
+        }
+
+        const approvalChanged = prev.approvedBySuperAdmin !== !!attendance.approvedBySuperAdmin;
+        const targetUser = {
+            staffId: attendance.staffId || null,
+            name: attendance.fullName,
+            eNo: attendance.eNo,
+            email: attendance.email,
+        };
+
+        if (timeOrStatusChanges.length > 0) {
+            const allChanges = approvalChanged
+                ? [
+                    ...timeOrStatusChanges,
+                    {
+                        field: 'Approval',
+                        oldValue: prev.approvedBySuperAdmin ? 'Approved' : 'Pending',
+                        newValue: attendance.approvedBySuperAdmin ? 'Approved' : 'Pending',
+                    },
+                ]
+                : timeOrStatusChanges;
+
+            await logAttendanceChange({
+                action: 'Time Edited',
+                changedBy: callerInfo,
+                targetUser,
+                attendanceId: attendance._id,
+                attendanceDate: attendance.date,
+                changes: allChanges,
+                summary: allChanges.map(c => `${c.field}: ${c.oldValue} → ${c.newValue}`).join('; '),
+            });
+        } else if (approvalChanged) {
+            const isNowApproved = !!attendance.approvedBySuperAdmin;
+            await logAttendanceChange({
+                action: isNowApproved ? 'Approved' : 'Approval Revoked',
+                changedBy: callerInfo,
+                targetUser,
+                attendanceId: attendance._id,
+                attendanceDate: attendance.date,
+                changes: [
+                    {
+                        field: 'Approval',
+                        oldValue: prev.approvedBySuperAdmin ? 'Approved' : 'Pending',
+                        newValue: isNowApproved ? 'Approved' : 'Pending',
+                    },
+                ],
+                summary: isNowApproved
+                    ? `Approved attendance for ${attendance.date}`
+                    : `Revoked approval for ${attendance.date}`,
+            });
+        }
 
         res.json({ message: 'Attendance record updated successfully', attendance });
     } catch (error) {
@@ -766,22 +950,57 @@ router.put('/attendance/:id', async (req, res) => {
 // @route   POST /api/auth/attendance/approve-day
 router.post('/attendance/approve-day', async (req, res) => {
     try {
+        const callerInfo = await resolveCallerInfo(req);
         const { eNo, email, date, ids, approved } = req.body;
         const isApproved = approved !== false; // default true
 
+        let targetQuery = null;
         if (Array.isArray(ids) && ids.length > 0) {
-            await Attendance.updateMany(
-                { _id: { $in: ids } },
-                { $set: { approvedBySuperAdmin: isApproved, approvedAt: isApproved ? new Date() : null } }
-            );
+            targetQuery = { _id: { $in: ids } };
         } else if (date) {
-            const query = { date };
-            if (eNo && eNo !== 'N/A') query.eNo = eNo;
-            else if (email) query.email = email;
+            targetQuery = { date };
+            if (eNo && eNo !== 'N/A') targetQuery.eNo = eNo;
+            else if (email) targetQuery.email = email;
+        }
+
+        if (targetQuery) {
+            const matchedRecords = await Attendance.find(targetQuery).lean();
             await Attendance.updateMany(
-                query,
-                { $set: { approvedBySuperAdmin: isApproved, approvedAt: isApproved ? new Date() : null } }
+                targetQuery,
+                {
+                    $set: {
+                        approvedBySuperAdmin: isApproved,
+                        approvedAt: isApproved ? new Date() : null,
+                        approvedBy: isApproved ? callerInfo.name : '',
+                    },
+                }
             );
+
+            const sample = matchedRecords[0];
+            if (sample || date) {
+                await logAttendanceChange({
+                    action: isApproved ? 'Approved' : 'Approval Revoked',
+                    changedBy: callerInfo,
+                    targetUser: {
+                        staffId: sample?.staffId || null,
+                        name: sample?.fullName || req.body.name || req.body.fullName || eNo || email || 'Staff Member',
+                        eNo: sample?.eNo || eNo || 'N/A',
+                        email: sample?.email || email || '',
+                    },
+                    attendanceId: sample?._id ? String(sample._id) : (Array.isArray(ids) ? ids.join(',') : ''),
+                    attendanceDate: sample?.date || date || getLocalDateStr(),
+                    changes: [
+                        {
+                            field: 'Approval',
+                            oldValue: isApproved ? 'Pending' : 'Approved',
+                            newValue: isApproved ? 'Approved' : 'Pending',
+                        },
+                    ],
+                    summary: isApproved
+                        ? `Approved attendance for ${sample?.date || date || ''}${matchedRecords.length > 1 ? ` (${matchedRecords.length} sessions)` : ''}`
+                        : `Revoked attendance approval for ${sample?.date || date || ''}`,
+                });
+            }
         }
 
         res.json({ message: isApproved ? 'Attendance approved successfully' : 'Attendance approval revoked successfully' });
@@ -795,13 +1014,34 @@ router.post('/attendance/approve-day', async (req, res) => {
 // @route   PUT /api/auth/attendance/:id/approve
 router.put('/attendance/:id/approve', async (req, res) => {
     try {
+        const callerInfo = await resolveCallerInfo(req);
         const attendance = await Attendance.findById(req.params.id);
         if (!attendance) {
             return res.status(404).json({ message: 'Attendance record not found' });
         }
+        const wasApproved = !!attendance.approvedBySuperAdmin;
         attendance.approvedBySuperAdmin = true;
         attendance.approvedAt = new Date();
+        attendance.approvedBy = callerInfo.name;
         await attendance.save();
+
+        await logAttendanceChange({
+            action: 'Approved',
+            changedBy: callerInfo,
+            targetUser: {
+                staffId: attendance.staffId || null,
+                name: attendance.fullName,
+                eNo: attendance.eNo,
+                email: attendance.email,
+            },
+            attendanceId: attendance._id,
+            attendanceDate: attendance.date,
+            changes: [
+                { field: 'Approval', oldValue: wasApproved ? 'Approved' : 'Pending', newValue: 'Approved' },
+            ],
+            summary: `Approved attendance for ${attendance.date}`,
+        });
+
         res.json({ message: 'Attendance record approved successfully', attendance });
     } catch (err) {
         console.error('Approve record error:', err);
@@ -812,21 +1052,11 @@ router.put('/attendance/:id/approve', async (req, res) => {
 // Handler for deleting attendance record
 const deleteAttendanceRecord = async (req, res) => {
     try {
-        if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
-            try {
-                const token = req.headers.authorization.split(' ')[1];
-                if (token && token !== 'null' && token !== 'undefined') {
-                    const decoded = jwt.decode(token);
-                    if (decoded && decoded.id) {
-                        const caller = await Staff.findById(decoded.id).select('role');
-                        const callerRole = (caller?.role || '').toLowerCase();
-                        if (caller && callerRole !== 'superadmin') {
-                            return res.status(403).json({ message: 'Only SuperAdmin can delete attendance records' });
-                        }
-                    }
-                }
-            } catch (authErr) {
-                console.warn('Attendance delete auth check error:', authErr);
+        const callerInfo = await resolveCallerInfo(req);
+        if (callerInfo.staffId) {
+            const callerRole = (callerInfo.role || '').toLowerCase();
+            if (callerRole !== 'superadmin') {
+                return res.status(403).json({ message: 'Only SuperAdmin can delete attendance records' });
             }
         }
 
@@ -841,6 +1071,24 @@ const deleteAttendanceRecord = async (req, res) => {
         }
 
         await Attendance.findByIdAndDelete(recordId);
+
+        await logAttendanceChange({
+            action: 'Record Deleted',
+            changedBy: callerInfo,
+            targetUser: {
+                staffId: attendance.staffId || null,
+                name: attendance.fullName,
+                eNo: attendance.eNo,
+                email: attendance.email,
+            },
+            attendanceId: attendance._id,
+            attendanceDate: attendance.date,
+            changes: [
+                { field: 'Clock In', oldValue: `${attendance.date} ${attendance.clockInTime}`, newValue: 'Deleted' },
+                { field: 'Clock Out', oldValue: `${attendance.clockOutDate || attendance.date} ${attendance.clockOutTime}`, newValue: 'Deleted' },
+            ],
+            summary: `Deleted attendance record for ${attendance.date} (${attendance.clockInTime} - ${attendance.clockOutTime})`,
+        });
 
         res.json({ message: 'Attendance record deleted successfully' });
     } catch (error) {
