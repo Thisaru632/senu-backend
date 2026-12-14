@@ -3,6 +3,7 @@ const jwt = require('jsonwebtoken');
 const Staff = require('../models/Staff');
 const Attendance = require('../models/Attendance');
 const AttendanceChangeLog = require('../models/AttendanceChangeLog');
+const LeaveRequest = require('../models/LeaveRequest');
 const Customer = require('../models/Customer');
 const Booking = require('../models/Booking');
 const Contact = require('../models/Contact');
@@ -1103,6 +1104,169 @@ const deleteAttendanceRecord = async (req, res) => {
 router.delete('/attendance/:id', deleteAttendanceRecord);
 router.post('/attendance/:id/delete', deleteAttendanceRecord);
 router.post('/attendance/delete/:id', deleteAttendanceRecord);
+
+// ==========================================
+// LEAVE REQUESTS API (MongoDB Persisted)
+// ==========================================
+const serializeLeaveRequest = (doc) => ({
+    id: String(doc._id),
+    _id: String(doc._id),
+    staffId: doc.staffId ? String(doc.staffId) : undefined,
+    eNo: doc.eNo || 'N/A',
+    staffName: doc.staffName || 'Staff Member',
+    staffEmail: doc.staffEmail || '',
+    avatar: doc.avatar || '',
+    leaveType: doc.leaveType || 'Casual',
+    fromDate: doc.fromDate,
+    toDate: doc.toDate,
+    period: doc.period || 'Full Day',
+    daysCount: typeof doc.daysCount === 'number' ? doc.daysCount : 1,
+    reason: doc.reason || '',
+    appliedDate: doc.appliedDate || getLocalDateStr(),
+    status: doc.status || 'Pending',
+    approvedBy: doc.approvedBy || undefined,
+    approvedAt: doc.approvedAt || undefined,
+    hrNotes: doc.hrNotes || undefined,
+    createdAt: doc.createdAt,
+    updatedAt: doc.updatedAt,
+});
+
+// @desc    Get all leave requests (newest first)
+// @route   GET /api/auth/leave-requests
+router.get('/leave-requests', async (req, res) => {
+    try {
+        const leaves = await LeaveRequest.find({}).sort({ createdAt: -1 }).lean();
+        res.json(leaves.map(serializeLeaveRequest));
+    } catch (error) {
+        console.error('Fetch leave requests error:', error);
+        res.status(500).json({ message: 'Failed to fetch leave requests' });
+    }
+});
+
+// @desc    Create a new leave request
+// @route   POST /api/auth/leave-requests
+router.post('/leave-requests', async (req, res) => {
+    try {
+        const callerInfo = await resolveCallerInfo(req);
+        const {
+            eNo,
+            staffName,
+            staffEmail,
+            avatar,
+            leaveType,
+            fromDate,
+            toDate,
+            period,
+            daysCount,
+            reason,
+            appliedDate,
+        } = req.body;
+
+        if (!fromDate || !toDate) {
+            return res.status(400).json({ message: 'From Date and To Date are required' });
+        }
+
+        const resolvedENo = (eNo && eNo !== 'N/A' ? eNo : callerInfo.eNo) || 'N/A';
+        const resolvedName = staffName || (callerInfo.name !== 'Unknown User' ? callerInfo.name : 'Staff Member');
+        const resolvedEmail = staffEmail || callerInfo.email || '';
+
+        const created = await LeaveRequest.create({
+            staffId: callerInfo.staffId || null,
+            eNo: resolvedENo,
+            staffName: resolvedName,
+            staffEmail: resolvedEmail,
+            avatar: avatar || '',
+            leaveType: leaveType || 'Casual',
+            fromDate,
+            toDate,
+            period: period || 'Full Day',
+            daysCount: typeof daysCount === 'number' ? daysCount : 1,
+            reason: reason || '',
+            appliedDate: appliedDate || getLocalDateStr(),
+            status: 'Pending',
+        });
+
+        res.status(201).json(serializeLeaveRequest(created));
+    } catch (error) {
+        console.error('Create leave request error:', error);
+        res.status(500).json({ message: error.message || 'Failed to submit leave request' });
+    }
+});
+
+// @desc    Update leave request (approve/reject/hrNotes or edit)
+// @route   PUT /api/auth/leave-requests/:id
+router.put('/leave-requests/:id', async (req, res) => {
+    try {
+        const callerInfo = await resolveCallerInfo(req);
+        const leave = await LeaveRequest.findById(req.params.id);
+        if (!leave) {
+            return res.status(404).json({ message: 'Leave request not found' });
+        }
+
+        const {
+            status,
+            hrNotes,
+            approvedBy,
+            approvedAt,
+            leaveType,
+            fromDate,
+            toDate,
+            period,
+            daysCount,
+            reason,
+        } = req.body;
+
+        if (status !== undefined && status !== leave.status) {
+            if (callerInfo.staffId) {
+                const callerRole = (callerInfo.role || '').toLowerCase();
+                if (callerRole !== 'superadmin' && callerRole !== 'admin') {
+                    return res.status(403).json({ message: 'Only Admin and Super Admin users can approve or reject leave requests' });
+                }
+            }
+            leave.status = status;
+            leave.approvedBy = approvedBy || (callerInfo.name !== 'Unknown User' ? `${callerInfo.name} (${callerInfo.role || 'admin'})` : 'HR Section');
+            leave.approvedAt = approvedAt || getLocalDateStr();
+        }
+
+        if (hrNotes !== undefined) leave.hrNotes = hrNotes || '';
+        if (leaveType !== undefined) leave.leaveType = leaveType;
+        if (fromDate !== undefined) leave.fromDate = fromDate;
+        if (toDate !== undefined) leave.toDate = toDate;
+        if (period !== undefined) leave.period = period;
+        if (daysCount !== undefined) leave.daysCount = daysCount;
+        if (reason !== undefined) leave.reason = reason;
+
+        await leave.save();
+        res.json(serializeLeaveRequest(leave));
+    } catch (error) {
+        console.error('Update leave request error:', error);
+        res.status(500).json({ message: error.message || 'Failed to update leave request' });
+    }
+});
+
+// @desc    Delete a leave request
+// @route   DELETE /api/auth/leave-requests/:id
+router.delete('/leave-requests/:id', async (req, res) => {
+    try {
+        const callerInfo = await resolveCallerInfo(req);
+        if (callerInfo.staffId) {
+            const callerRole = (callerInfo.role || '').toLowerCase();
+            if (callerRole !== 'superadmin' && callerRole !== 'admin') {
+                return res.status(403).json({ message: 'Only Admin and Super Admin users can delete leave records' });
+            }
+        }
+
+        const deleted = await LeaveRequest.findByIdAndDelete(req.params.id);
+        if (!deleted) {
+            return res.status(404).json({ message: 'Leave request not found' });
+        }
+
+        res.json({ message: 'Leave request deleted successfully' });
+    } catch (error) {
+        console.error('Delete leave request error:', error);
+        res.status(500).json({ message: error.message || 'Failed to delete leave request' });
+    }
+});
 
 
 // @desc    Logout a staff member (mark as offline)
