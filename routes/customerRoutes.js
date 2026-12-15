@@ -58,7 +58,7 @@ router.patch('/:id/status', protect, async (req, res) => {
 
 // NOTE: authRoutes.js uses 'jsonwebtoken', let's stick to that.
 const jsonwebtoken = require('jsonwebtoken');
-const nodemailer = require('nodemailer');
+// nodemailer lazy-loaded inside forgot-password route to reduce serverless cold-start CPU
 
 const generateToken = (id) => {
     return jsonwebtoken.sign({ id }, process.env.JWT_SECRET || 'fallback_secret', {
@@ -164,9 +164,11 @@ router.post('/mark-online', async (req, res) => {
     try {
         const { email } = req.body;
         if (email) {
-            await Customer.findOneAndUpdate({ email: email.toLowerCase() }, {
-                isOnline: true,
-                lastActive: new Date()
+            await Customer.updateOne({ email: email.toLowerCase() }, {
+                $set: {
+                    isOnline: true,
+                    lastActive: new Date()
+                }
             });
         }
         res.json({ message: 'Marked as online' });
@@ -181,9 +183,11 @@ router.post('/heartbeat', async (req, res) => {
     try {
         const { email } = req.body;
         if (email) {
-            await Customer.findOneAndUpdate({ email: email.toLowerCase() }, {
-                isOnline: true,
-                lastActive: new Date()
+            await Customer.updateOne({ email: email.toLowerCase() }, {
+                $set: {
+                    isOnline: true,
+                    lastActive: new Date()
+                }
             });
         }
         res.json({ status: 'alive' });
@@ -212,7 +216,8 @@ router.post('/forgot-password', async (req, res) => {
         customer.resetPasswordExpires = expires;
         await customer.save();
 
-        // Send Email
+        // Send Email (lazy-load nodemailer only when sending OTP)
+        const nodemailer = require('nodemailer');
         const transporter = nodemailer.createTransport({
             service: 'gmail',
             auth: {

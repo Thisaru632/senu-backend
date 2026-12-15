@@ -2,7 +2,6 @@ const express = require('express');
 const router = express.Router();
 const multer = require('multer');
 const path = require('path');
-const xlsx = require('xlsx');
 const OfficeAsset = require('../models/OfficeAsset');
 const Staff = require('../models/Staff');
 
@@ -237,6 +236,7 @@ router.post('/upload-csv', upload.single('file'), async (req, res) => {
         }
 
         const ext = path.extname(req.file.originalname).toLowerCase();
+        const xlsx = require('xlsx');
         let rows = [];
 
         if (ext === '.xlsx' || ext === '.xls') {

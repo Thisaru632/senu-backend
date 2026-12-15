@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const multer = require('multer');
-const csv = require('csv-parser');
 const fs = require('fs');
 const path = require('path');
 const RateCard = require('../models/RateCard');
@@ -14,7 +13,24 @@ const os = require('os');
 // Use os.tmpdir() for compatibility with serverless environments like Vercel
 const upload = multer({ dest: os.tmpdir() });
 
-console.log('[RateCardRouter] Initializing routes...');
+// Short-lived warm-instance cache for public read-only rate card queries (auto-cleared on any write)
+const RATE_CACHE_TTL_MS = 30 * 1000;
+const rateCardCache = new Map();
+const getCached = (key) => {
+    const entry = rateCardCache.get(key);
+    if (entry && Date.now() - entry.ts < RATE_CACHE_TTL_MS) return entry.data;
+    return null;
+};
+const setCached = (key, data) => {
+    rateCardCache.set(key, { ts: Date.now(), data });
+};
+
+router.use((req, res, next) => {
+    if (req.method !== 'GET') {
+        rateCardCache.clear();
+    }
+    next();
+});
 
 /**
  * @route   GET /api/rate-cards/settings
@@ -22,11 +38,16 @@ console.log('[RateCardRouter] Initializing routes...');
  */
 router.get('/settings', async (req, res) => {
     try {
-        const settings = await GlobalSetting.find();
+        res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+        const cached = getCached('settings');
+        if (cached) return res.json(cached);
+
+        const settings = await GlobalSetting.find().lean();
         const settingsMap = settings.reduce((acc, s) => {
             acc[s.key] = s.value;
             return acc;
         }, {});
+        setCached('settings', settingsMap);
         res.json(settingsMap);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -60,8 +81,12 @@ router.post('/settings', async (req, res) => {
  */
 router.get('/adjust', async (req, res) => {
     try {
-        console.log('[RateCardRouter] GET /adjust called');
-        const adjustments = await RateAdjustment.find().sort({ lastUpdated: -1 });
+        res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+        const cached = getCached('adjust');
+        if (cached) return res.json(cached);
+
+        const adjustments = await RateAdjustment.find().sort({ lastUpdated: -1 }).lean();
+        setCached('adjust', adjustments);
         res.json(adjustments);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -199,8 +224,12 @@ router.patch('/adjust/:id', async (req, res) => {
  */
 router.get('/night-surcharge', async (req, res) => {
     try {
-        console.log('[RateCardRouter] GET /night-surcharge called');
-        const surcharges = await NightSurcharge.find().sort({ lastUpdated: -1 });
+        res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+        const cached = getCached('night-surcharge');
+        if (cached) return res.json(cached);
+
+        const surcharges = await NightSurcharge.find().sort({ lastUpdated: -1 }).lean();
+        setCached('night-surcharge', surcharges);
         res.json(surcharges);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -302,8 +331,15 @@ router.get('/', async (req, res) => {
     try {
         const { status } = req.query;
         const filter = status ? { status } : {};
-        console.log(`[RateCard] Fetching with filter:`, filter);
-        const rateCards = await RateCard.find(filter).sort({ createdAt: -1 });
+        if (status === 'Approved') {
+            res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+            const cached = getCached('approved_cards');
+            if (cached) return res.json(cached);
+        }
+        const rateCards = await RateCard.find(filter).sort({ createdAt: -1 }).lean();
+        if (status === 'Approved') {
+            setCached('approved_cards', rateCards);
+        }
         res.json(rateCards);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -348,6 +384,7 @@ router.post('/upload', upload.single('file'), async (req, res) => {
         return res.status(400).json({ message: 'No file uploaded' });
     }
 
+    const csv = require('csv-parser');
     const results = [];
     fs.createReadStream(req.file.path)
         .pipe(csv())

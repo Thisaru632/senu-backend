@@ -7,7 +7,7 @@ const LeaveRequest = require('../models/LeaveRequest');
 const Customer = require('../models/Customer');
 const Booking = require('../models/Booking');
 const Contact = require('../models/Contact');
-const nodemailer = require('nodemailer');
+const VehicleRegistration = require('../models/VehicleRegistration');
 const crypto = require('crypto');
 const router = express.Router();
 const { protect, superAdminOnly } = require('../middleware/authMiddleware');
@@ -56,13 +56,90 @@ const generateToken = (id, role) => {
     });
 };
 
+// Short-lived warm-instance cache for shared staff polling counts (15s TTL)
+const STAFF_POLL_CACHE_TTL_MS = 15 * 1000;
+let staffPollCache = { ts: 0, data: null };
+
+// @desc    Unified staff portal poll (heartbeat + notification counts + sidebar counts + latest bookings)
+// @route   POST /api/auth/staff-poll
+router.post('/staff-poll', async (req, res) => {
+    try {
+        const { email, username, includeCounts = true } = req.body || {};
+
+        // 1. Lightweight heartbeat update (no document hydration)
+        const heartbeatPromise = (email || username)
+            ? Staff.updateOne(
+                email ? { email: String(email).toLowerCase() } : { username },
+                { $set: { isOnline: true, lastActive: new Date() } }
+            ).catch(() => null)
+            : Promise.resolve(null);
+
+        if (!includeCounts) {
+            await heartbeatPromise;
+            return res.json({ status: 'alive' });
+        }
+
+        // 2. Shared counts + latest bookings (served from 15s warm cache when fresh)
+        let snapshot = null;
+        if (staffPollCache.data && Date.now() - staffPollCache.ts < STAFF_POLL_CACHE_TTL_MS) {
+            snapshot = staffPollCache.data;
+            await heartbeatPromise;
+        } else {
+            const [
+                ,
+                unviewedBookings,
+                unreadContacts,
+                pendingRegCount,
+                unpickedLeadsCount,
+                latestBookings,
+            ] = await Promise.all([
+                heartbeatPromise,
+                Booking.countDocuments({ isViewed: false }),
+                Contact.countDocuments({ status: 'new' }),
+                VehicleRegistration.countDocuments({ status: 'Pending' }),
+                Booking.countDocuments({
+                    $or: [
+                        { employeeName: '' },
+                        { employeeName: { $exists: false } },
+                        { employeeName: null },
+                    ],
+                }),
+                Booking.find(
+                    {},
+                    '_id customId name telephone vehicleName pickupLocation dropoffLocation tripType createdAt'
+                )
+                    .sort({ createdAt: -1 })
+                    .limit(10)
+                    .lean(),
+            ]);
+
+            snapshot = {
+                notifications: {
+                    bookings: unviewedBookings,
+                    contacts: unreadContacts,
+                    total: unviewedBookings + unreadContacts,
+                },
+                pendingRegCount,
+                unpickedLeadsCount,
+                latestBookings,
+            };
+            staffPollCache = { ts: Date.now(), data: snapshot };
+        }
+
+        res.json({ status: 'alive', ...snapshot });
+    } catch (error) {
+        res.status(500).json({ message: error.message });
+    }
+});
+
 // @desc    Get notification counts (unread leads)
 // @route   GET /api/auth/notifications/count
 router.get('/notifications/count', async (req, res) => {
-    console.log('HIT: GET /notifications/count');
     try {
-        const unviewedBookings = await Booking.countDocuments({ isViewed: false });
-        const unreadContacts = await Contact.countDocuments({ status: 'new' });
+        const [unviewedBookings, unreadContacts] = await Promise.all([
+            Booking.countDocuments({ isViewed: false }),
+            Contact.countDocuments({ status: 'new' }),
+        ]);
         res.json({
             bookings: unviewedBookings,
             contacts: unreadContacts,
@@ -76,10 +153,11 @@ router.get('/notifications/count', async (req, res) => {
 // @desc    Get notifications list
 // @route   GET /api/auth/notifications
 router.get('/notifications', async (req, res) => {
-    console.log('HIT: GET /notifications');
     try {
-        const unviewedBookings = await Booking.find({ isViewed: false }).sort({ createdAt: -1 }).limit(5);
-        const unreadContacts = await Contact.find({ status: 'new' }).sort({ createdAt: -1 }).limit(5);
+        const [unviewedBookings, unreadContacts] = await Promise.all([
+            Booking.find({ isViewed: false }, '_id name vehicleName createdAt').sort({ createdAt: -1 }).limit(5).lean(),
+            Contact.find({ status: 'new' }, '_id fullName reason createdAt').sort({ createdAt: -1 }).limit(5).lean(),
+        ]);
 
         const notifications = [
             ...unviewedBookings.map(b => ({
@@ -107,10 +185,12 @@ router.get('/notifications', async (req, res) => {
 // @desc    Mark all notifications as read
 // @route   POST /api/auth/notifications/mark-all-read
 router.post('/notifications/mark-all-read', async (req, res) => {
-    console.log('HIT: POST /notifications/mark-all-read');
     try {
-        await Booking.updateMany({ isViewed: false }, { isViewed: true });
-        await Contact.updateMany({ status: 'new' }, { status: 'read' });
+        await Promise.all([
+            Booking.updateMany({ isViewed: false }, { isViewed: true }),
+            Contact.updateMany({ status: 'new' }, { status: 'read' }),
+        ]);
+        staffPollCache = { ts: 0, data: null };
         res.json({ message: 'All notifications marked as read' });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -442,8 +522,10 @@ router.get('/attendance', async (req, res) => {
             query.date = targetDate;
         }
 
-        const logs = await Attendance.find(query).sort({ date: -1, updatedAt: -1 });
-        const staffMembers = await Staff.find({ status: { $ne: 'rejected' } }).select('eNo fullName username email avatar role');
+        const [logs, staffMembers] = await Promise.all([
+            Attendance.find(query).sort({ date: -1, updatedAt: -1 }).lean(),
+            Staff.find({ status: { $ne: 'rejected' } }).select('eNo fullName username email avatar role').lean(),
+        ]);
 
         const staffNameMap = new Map();
         staffMembers.forEach(s => {
@@ -1340,9 +1422,11 @@ router.post('/heartbeat', async (req, res) => {
     try {
         const { email, username } = req.body;
         const query = email ? { email: email.toLowerCase() } : { username };
-        await Staff.findOneAndUpdate(query, {
-            isOnline: true,
-            lastActive: new Date()
+        await Staff.updateOne(query, {
+            $set: {
+                isOnline: true,
+                lastActive: new Date()
+            }
         });
         res.json({ status: 'alive' });
     } catch (error) {
@@ -1371,7 +1455,8 @@ router.post('/forgot-password', async (req, res) => {
         staff.resetPasswordExpires = expires;
         await staff.save();
 
-        // Send Email
+        // Send Email (lazy-load nodemailer only when sending OTP)
+        const nodemailer = require('nodemailer');
         const transporter = nodemailer.createTransport({
             service: 'gmail', // or use host/port for custom SMTP
             auth: {
