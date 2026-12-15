@@ -1,22 +1,30 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '../.env') });
-require('dotenv').config();
 const express = require('express');
-const mongoose = require('mongoose');
 const cors = require('cors');
 
 const app = express();
-const Booking = require('../models/Booking');
-const Contact = require('../models/Contact');
 
 // Middleware
 app.use(cors());
-app.use(express.json({ limit: '100mb' }));
-app.use(express.urlencoded({ limit: '100mb', extended: true }));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use('/uploads', express.static(path.join(__dirname, '../public/uploads')));
 
-// HIGH PRIORITY DEBUG
+// Health check & ping routes (before DB middleware so probes do not force DB cold starts)
+const rootHandler = (req, res) => {
+    res.json({
+        message: "Senu Cabs API is running!",
+        status: "Healthy",
+        version: "1.0.0",
+        path: req.url
+    });
+};
+
 app.get('/api/ping', (req, res) => res.json({ message: 'pong' }));
+app.get('/', rootHandler);
+app.get('/api', rootHandler);
+app.get('/api/index', rootHandler);
 
 const connectDB = require("../config/db");
 
@@ -72,20 +80,6 @@ app.use('/api/dispatch-view', dispatchViewRoutes);
 app.use('/api/inquiry-view', inquiryViewRoutes);
 
 
-
-// Health check and root route
-const rootHandler = (req, res) => {
-    res.json({
-        message: "Senu Cabs API is running!",
-        status: "Healthy",
-        version: "1.0.0",
-        path: req.url
-    });
-};
-
-app.get('/', rootHandler);
-app.get('/api', rootHandler);
-app.get('/api/index', rootHandler);
 
 // Catch-all 404 for API routes
 app.use((req, res) => {

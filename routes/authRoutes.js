@@ -1131,6 +1131,24 @@ const serializeLeaveRequest = (doc) => ({
     updatedAt: doc.updatedAt,
 });
 
+// @desc    Lightweight staff directory (eNo, fullName, email, avatar) without scanning attendance history
+// @route   GET /api/auth/staff-directory
+router.get('/staff-directory', async (req, res) => {
+    try {
+        const staff = await Staff.find({}, 'eNo fullName email avatar').lean();
+        res.json(staff.map((s) => ({
+            id: String(s._id),
+            eNo: s.eNo || '',
+            name: s.fullName || 'Staff Member',
+            email: s.email || '',
+            avatar: s.avatar || '',
+        })));
+    } catch (error) {
+        console.error('Fetch staff directory error:', error);
+        res.status(500).json({ message: 'Failed to fetch staff directory' });
+    }
+});
+
 // @desc    Get all leave requests (newest first)
 // @route   GET /api/auth/leave-requests
 router.get('/leave-requests', async (req, res) => {
@@ -1444,7 +1462,7 @@ router.get('/employees', async (req, res) => {
         );
 
         // Fetch all staff
-        const staffList = await Staff.find({}, 'username fullName email role isOnline lastLogout createdAt lastActive');
+        const staffList = await Staff.find({}, 'username fullName email role isOnline lastLogout createdAt lastActive').lean();
 
         // Fetch stats for bookings
         const bookingStats = await Booking.aggregate([

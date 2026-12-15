@@ -5,7 +5,7 @@ const Sim = require('../models/Sim');
 // GET all sims
 router.get('/', async (req, res) => {
     try {
-        const sims = await Sim.find().sort({ simNumber: 1 });
+        const sims = await Sim.find().sort({ simNumber: 1 }).lean();
         res.json(sims);
     } catch (err) {
         res.status(500).json({ message: err.message });

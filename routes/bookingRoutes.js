@@ -8,7 +8,23 @@ const { protectCustomer } = require('../middleware/customerAuth');
 // GET all bookings
 router.get('/', async (req, res) => {
     try {
-        const bookings = await Booking.find().sort({ createdAt: -1 });
+        const bookings = await Booking.find().sort({ createdAt: -1 }).lean();
+        res.json(bookings);
+    } catch (err) {
+        res.status(500).json({ message: err.message });
+    }
+});
+
+// GET lightweight latest bookings (for staff notification polling without full-collection transfer)
+router.get('/latest', async (req, res) => {
+    try {
+        const bookings = await Booking.find(
+            {},
+            '_id customId name telephone vehicleName pickupLocation dropoffLocation tripType createdAt'
+        )
+            .sort({ createdAt: -1 })
+            .limit(10)
+            .lean();
         res.json(bookings);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -34,7 +50,7 @@ router.get('/unpicked-count', async (req, res) => {
 // GET customer's own bookings
 router.get('/my-bookings', protectCustomer, async (req, res) => {
     try {
-        const bookings = await Booking.find({ email: req.customer.email }).sort({ createdAt: -1 });
+        const bookings = await Booking.find({ email: req.customer.email }).sort({ createdAt: -1 }).lean();
         res.json(bookings);
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -72,10 +88,8 @@ router.post('/', async (req, res) => {
         discountPercentage
     } = req.body;
 
-    // Debug log — confirms what the backend received
-    console.log('[BOOKING] Full request body:', JSON.stringify(req.body, null, 2));
-    console.log('[BOOKING] Received matchedPackage:', !!matchedPackage);
-    console.log('[BOOKING] Received promo:', promoCode, 'discount:', discount);
+    // Concise non-PII booking creation log
+    console.log('[BOOKING] Creating booking:', vehicleName, tripType, 'promo:', promoCode || 'none');
 
     const booking = new Booking({
         vehicleType,

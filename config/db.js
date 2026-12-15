@@ -14,12 +14,25 @@ if (!MONGO_URI) {
 let cached = global.mongoose;
 
 if (!cached) {
-  cached = global.mongoose = { conn: null, promise: null };
+  cached = global.mongoose = { conn: null, promise: null, listenerAttached: false };
 }
 
 async function connectDB() {
-  if (cached.conn) {
+  if (cached.conn && mongoose.connection.readyState === 1) {
     return cached.conn;
+  }
+
+  // Clear stale cached handle if underlying connection dropped in a warm serverless instance
+  if (cached.conn && mongoose.connection.readyState !== 1 && mongoose.connection.readyState !== 2) {
+    cached.conn = null;
+  }
+
+  if (!cached.listenerAttached) {
+    cached.listenerAttached = true;
+    mongoose.connection.on("disconnected", () => {
+      cached.conn = null;
+      cached.promise = null;
+    });
   }
 
   if (!cached.promise) {
@@ -30,12 +43,13 @@ async function connectDB() {
       socketTimeoutMS: 45000,
     };
 
-    cached.promise = mongoose.connect(MONGO_URI, opts).then((mongoose) => {
+    cached.promise = mongoose.connect(MONGO_URI, opts).then((mongooseInstance) => {
       console.log("MongoDB Connected Successfully");
-      return mongoose;
+      return mongooseInstance;
     }).catch((err) => {
-        cached.promise = null;
-        throw err;
+      cached.promise = null;
+      cached.conn = null;
+      throw err;
     });
   }
 
@@ -43,6 +57,7 @@ async function connectDB() {
     cached.conn = await cached.promise;
   } catch (e) {
     cached.promise = null;
+    cached.conn = null;
     throw e;
   }
 

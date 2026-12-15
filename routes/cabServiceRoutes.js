@@ -5,7 +5,7 @@ const CabService = require('../models/CabService');
 // GET all cab services
 router.get('/', async (req, res) => {
     try {
-        const services = await CabService.find().sort({ createdAt: -1 });
+        const services = await CabService.find().sort({ createdAt: -1 }).lean();
         res.json(services);
     } catch (err) {
         res.status(500).json({ message: err.message });

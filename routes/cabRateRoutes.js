@@ -5,7 +5,7 @@ const CabRate = require('../models/CabRate');
 // GET all rates
 router.get('/', async (req, res) => {
     try {
-        const rates = await CabRate.find().sort({ rateDate: -1 });
+        const rates = await CabRate.find().sort({ rateDate: -1 }).lean();
         res.json(rates);
     } catch (err) {
         res.status(500).json({ message: err.message });
