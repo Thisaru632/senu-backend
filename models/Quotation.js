@@ -59,6 +59,23 @@ const quotationSchema = new mongoose.Schema({
         required: true,
         default: 0,
     },
+    discount: {
+        type: Number,
+        default: 0,
+    },
+    termsAndConditions: {
+        type: [String],
+        default: [],
+    },
+    items: [
+        {
+            vehicle: { type: String, required: true, trim: true },
+            description: { type: String, default: '', trim: true },
+            extraKm: { type: String, default: '0.00', trim: true },
+            extraHrs: { type: String, default: '0.00', trim: true },
+            amount: { type: Number, default: 0 },
+        },
+    ],
     createdBy: {
         type: String,
         default: '',

@@ -13,6 +13,32 @@ router.get('/', async (req, res) => {
     }
 });
 
+const normalizeItems = (body) => {
+    if (Array.isArray(body.items) && body.items.length > 0) {
+        return body.items
+            .filter((it) => it && String(it.vehicle || '').trim())
+            .map((it) => ({
+                vehicle: String(it.vehicle).trim(),
+                description: it.description ? String(it.description).trim() : '',
+                extraKm: it.extraKm !== undefined && it.extraKm !== '' ? String(it.extraKm).trim() : '0.00',
+                extraHrs: it.extraHrs !== undefined && it.extraHrs !== '' ? String(it.extraHrs).trim() : '0.00',
+                amount: Number(it.amount) || 0,
+            }));
+    }
+    if (body.vehicle && String(body.vehicle).trim()) {
+        return [
+            {
+                vehicle: String(body.vehicle).trim(),
+                description: body.description ? String(body.description).trim() : '',
+                extraKm: body.extraKm !== undefined && body.extraKm !== '' ? String(body.extraKm).trim() : '0.00',
+                extraHrs: body.extraHrs !== undefined && body.extraHrs !== '' ? String(body.extraHrs).trim() : '0.00',
+                amount: Number(body.amount) || 0,
+            },
+        ];
+    }
+    return [];
+};
+
 // POST create a new quotation
 router.post('/', async (req, res) => {
     try {
@@ -24,17 +50,22 @@ router.post('/', async (req, res) => {
             billTo,
             fromLocation,
             toLocation,
-            description,
-            vehicle,
-            extraKm,
-            extraHrs,
-            amount,
             createdBy,
         } = req.body;
 
-        if (!quotationNo || !date || !billTo || !vehicle) {
-            return res.status(400).json({ message: 'Quotation No, Date, Bill To, and Vehicle are required' });
+        const items = normalizeItems(req.body);
+
+        if (!quotationNo || !date || !billTo || items.length === 0) {
+            return res.status(400).json({ message: 'Quotation No, Date, Bill To, and at least one Vehicle are required' });
         }
+
+        const subtotalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+        const discountVal = Math.max(0, Number(req.body.discount) || 0);
+        const finalTotal = Math.max(0, subtotalAmount - discountVal);
+        const terms = Array.isArray(req.body.termsAndConditions)
+            ? req.body.termsAndConditions.map((t) => String(t).trim()).filter(Boolean)
+            : [];
+        const first = items[0];
 
         const created = await Quotation.create({
             quotationNo: String(quotationNo).trim(),
@@ -44,11 +75,14 @@ router.post('/', async (req, res) => {
             billTo: String(billTo).trim(),
             fromLocation: fromLocation ? String(fromLocation).trim() : '',
             toLocation: toLocation ? String(toLocation).trim() : '',
-            description: description ? String(description).trim() : '',
-            vehicle: String(vehicle).trim(),
-            extraKm: extraKm !== undefined && extraKm !== '' ? String(extraKm).trim() : '0.00',
-            extraHrs: extraHrs !== undefined && extraHrs !== '' ? String(extraHrs).trim() : '0.00',
-            amount: Number(amount) || 0,
+            description: first.description,
+            vehicle: items.map((it) => it.vehicle).join(', '),
+            extraKm: first.extraKm,
+            extraHrs: first.extraHrs,
+            amount: finalTotal,
+            discount: discountVal,
+            termsAndConditions: terms,
+            items,
             createdBy: createdBy ? String(createdBy) : '',
         });
 
@@ -62,6 +96,18 @@ router.post('/', async (req, res) => {
 // PUT update an existing quotation
 router.put('/:id', async (req, res) => {
     try {
+        const items = normalizeItems(req.body);
+        if (items.length === 0) {
+            return res.status(400).json({ message: 'At least one Vehicle is required' });
+        }
+        const subtotalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+        const discountVal = Math.max(0, Number(req.body.discount) || 0);
+        const finalTotal = Math.max(0, subtotalAmount - discountVal);
+        const terms = Array.isArray(req.body.termsAndConditions)
+            ? req.body.termsAndConditions.map((t) => String(t).trim()).filter(Boolean)
+            : [];
+        const first = items[0];
+
         const updated = await Quotation.findByIdAndUpdate(
             req.params.id,
             {
@@ -72,11 +118,14 @@ router.put('/:id', async (req, res) => {
                 billTo: req.body.billTo,
                 fromLocation: req.body.fromLocation || '',
                 toLocation: req.body.toLocation || '',
-                description: req.body.description || '',
-                vehicle: req.body.vehicle,
-                extraKm: req.body.extraKm !== undefined && req.body.extraKm !== '' ? String(req.body.extraKm) : '0.00',
-                extraHrs: req.body.extraHrs !== undefined && req.body.extraHrs !== '' ? String(req.body.extraHrs) : '0.00',
-                amount: Number(req.body.amount) || 0,
+                description: first.description,
+                vehicle: items.map((it) => it.vehicle).join(', '),
+                extraKm: first.extraKm,
+                extraHrs: first.extraHrs,
+                amount: finalTotal,
+                discount: discountVal,
+                termsAndConditions: terms,
+                items,
             },
             { new: true }
         ).lean();
