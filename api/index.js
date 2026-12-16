@@ -59,6 +59,7 @@ const superTeamRoutes = require('../routes/superTeamRoutes');
 const officeAssetRoutes = require('../routes/officeAssetRoutes');
 const dispatchViewRoutes = require('../routes/dispatchViewRoutes');
 const inquiryViewRoutes = require('../routes/inquiryViewRoutes');
+const quotationRoutes = require('../routes/quotationRoutes');
 
 
 app.use('/api/bookings', bookingRoutes);
@@ -78,6 +79,7 @@ app.use('/api/super-team', superTeamRoutes);
 app.use('/api/office-assets', officeAssetRoutes);
 app.use('/api/dispatch-view', dispatchViewRoutes);
 app.use('/api/inquiry-view', inquiryViewRoutes);
+app.use('/api/quotations', quotationRoutes);
 
 
 
