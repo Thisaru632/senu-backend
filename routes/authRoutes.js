@@ -607,12 +607,12 @@ router.get('/monthly-attendance', async (req, res) => {
         const monthDate = new Date(year, month - 1, 1);
         const monthLabel = monthDate.toLocaleString('en-US', { month: 'long', year: 'numeric' });
 
-        // Fetch all registered staff members
-        const staffMembers = await Staff.find({ status: { $ne: 'rejected' } }).select('eNo fullName username email avatar role');
-
-        // Fetch all Attendance logs matching monthQuery (e.g. date matching "^2026-08")
+        // Fetch all registered staff members and monthly attendance logs in parallel (.lean() avoids hydration CPU)
         const monthRegex = new RegExp(`^${monthQuery}`);
-        const monthlyLogs = await Attendance.find({ date: { $regex: monthRegex } }).sort({ date: 1, updatedAt: -1 });
+        const [staffMembers, monthlyLogs] = await Promise.all([
+            Staff.find({ status: { $ne: 'rejected' } }).select('eNo fullName username email avatar role').lean(),
+            Attendance.find({ date: { $regex: monthRegex } }).sort({ date: 1, updatedAt: -1 }).lean(),
+        ]);
 
         // Helper to parse duration in minutes
         const calculateDurationMinutes = (clockInStr, clockOutStr) => {

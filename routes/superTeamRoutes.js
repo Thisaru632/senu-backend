@@ -35,6 +35,8 @@ router.get('/file/:id', async (req, res) => {
         const fileId = new mongoose.Types.ObjectId(req.params.id);
         const downloadStream = bucket.openDownloadStream(fileId);
 
+        res.set('Cache-Control', 'private, no-store');
+
         downloadStream.on('error', () => {
             res.status(404).json({ message: 'File not found' });
         });
@@ -120,7 +122,8 @@ router.post('/', upload.fields([
  */
 router.get('/', async (req, res) => {
     try {
-        const members = await SuperTeamMember.find().sort({ createdAt: -1 });
+        res.set('Cache-Control', 'private, no-store');
+        const members = await SuperTeamMember.find().sort({ createdAt: -1 }).lean();
         res.json(members);
     } catch (err) {
         res.status(500).json({ message: err.message });

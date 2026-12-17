@@ -2,24 +2,39 @@ const express = require('express');
 const router = express.Router();
 const PromoCode = require('../models/PromoCode');
 
+const PROMO_CACHE_TTL_MS = 30 * 1000;
+let promoCache = { ts: 0, data: null };
+router.use((req, res, next) => {
+    if (req.method !== 'GET') {
+        promoCache = { ts: 0, data: null };
+    }
+    next();
+});
+
 /**
  * @route   GET /api/promo-codes
  * @desc    Get all promo codes
  */
 router.get('/', async (req, res) => {
     try {
-        const rawCodes = await PromoCode.find().sort({ createdAt: -1 });
+        if (!req.headers.authorization) {
+            res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+        }
+        if (promoCache.data && Date.now() - promoCache.ts < PROMO_CACHE_TTL_MS) {
+            return res.json(promoCache.data);
+        }
+
+        const rawCodes = await PromoCode.find().sort({ createdAt: -1 }).lean();
 
         // Map legacy fields for old data
-        const promoCodes = rawCodes.map(promo => {
-            const obj = promo.toObject();
+        const promoCodes = rawCodes.map(obj => {
             if (obj.discountPercentage !== undefined && obj.discountValue === undefined) {
-                obj.discountValue = obj.discountPercentage;
-                obj.discountType = 'Percentage';
+                return { ...obj, discountValue: obj.discountPercentage, discountType: 'Percentage' };
             }
             return obj;
         });
 
+        promoCache = { ts: Date.now(), data: promoCodes };
         res.json(promoCodes);
     } catch (err) {
         console.error(`[PromoCode] Fetch error:`, err);

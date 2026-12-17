@@ -7,7 +7,8 @@ const Link = require('../models/Link');
 // @access  Public (or adjust based on your auth middleware if required)
 router.get('/', async (req, res) => {
   try {
-    const links = await Link.find().sort({ createdAt: -1 });
+    res.set('Cache-Control', 'private, no-store');
+    const links = await Link.find().sort({ createdAt: -1 }).lean();
     res.json(links);
   } catch (err) {
     console.error(err.message);
