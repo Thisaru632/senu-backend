@@ -33,6 +33,7 @@ router.get('/file/:id', async (req, res) => {
         const downloadStream = bucket.openDownloadStream(fileId);
 
         res.set('Content-Type', 'image/jpeg'); // Default to image/jpeg
+        res.set('Cache-Control', 'public, max-age=31536000, immutable');
 
         downloadStream.on('error', () => {
             res.status(404).json({ message: 'File not found' });
@@ -44,11 +45,28 @@ router.get('/file/:id', async (req, res) => {
     }
 });
 
+// Short-lived warm-instance cache for public active tour packages (auto-cleared on any write)
+const TOUR_PKG_CACHE_TTL_MS = 30 * 1000;
+let tourPkgCache = { ts: 0, data: null };
+router.use((req, res, next) => {
+    if (req.method !== 'GET') {
+        tourPkgCache = { ts: 0, data: null };
+    }
+    next();
+});
+
 // @desc    Get all tour packages
 // @route   GET /api/tour-packages
 router.get('/', async (req, res) => {
     try {
-        const packages = await TourPackage.find({ status: 'active' });
+        if (!req.headers.authorization) {
+            res.set('Cache-Control', 'public, max-age=30, s-maxage=60, stale-while-revalidate=120');
+        }
+        if (tourPkgCache.data && Date.now() - tourPkgCache.ts < TOUR_PKG_CACHE_TTL_MS) {
+            return res.json(tourPkgCache.data);
+        }
+        const packages = await TourPackage.find({ status: 'active' }).lean();
+        tourPkgCache = { ts: Date.now(), data: packages };
         res.json(packages);
     } catch (error) {
         res.status(500).json({ message: error.message });

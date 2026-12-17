@@ -36,7 +36,8 @@ router.get('/file/:id', async (req, res) => {
         const downloadStream = bucket.openDownloadStream(fileId);
 
         // Try to determine content type or default to image/jpeg
-        res.set('Content-Type', 'image/jpeg'); 
+        res.set('Content-Type', 'image/jpeg');
+        res.set('Cache-Control', 'private, no-store');
 
         downloadStream.on('error', () => {
             res.status(404).json({ message: 'File not found' });

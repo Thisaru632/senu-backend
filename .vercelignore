@@ -1,0 +1,14 @@
+# Non-runtime backup files
+**/*.bak
+
+# Non-runtime root diagnostic & manual operational scripts (kept locally, excluded from Vercel deploy)
+check_*.js
+count_users.js
+debug_db.js
+search_*.js
+seed_provinces.js
+set_superadmin.js
+update_sims.js
+
+# Non-runtime local Excel/temp data folder (DispatchView & InquiryView use MongoDB chunks)
+data/

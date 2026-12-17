@@ -94,6 +94,7 @@ router.get('/file/:id', async (req, res) => {
 
         res.set('Content-Type', 'application/pdf');
         res.set('Accept-Ranges', 'bytes');
+        res.set('Cache-Control', 'private, no-store');
 
         downloadStream.on('error', () => {
             res.status(404).json({ message: 'File not found' });
