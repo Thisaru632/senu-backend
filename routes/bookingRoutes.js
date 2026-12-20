@@ -2,7 +2,6 @@ const express = require('express');
 const router = express.Router();
 const Booking = require('../models/Booking');
 const PromoCode = require('../models/PromoCode');
-const { publishStaffCountsEvent } = require('../utils/realtime');
 
 const { protectCustomer } = require('../middleware/customerAuth');
 
@@ -146,21 +145,6 @@ router.post('/', async (req, res) => {
             }
         }
 
-        // Publish real-time booking notification (non-blocking on failure)
-        await publishStaffCountsEvent('booking:created', {
-            booking: {
-                _id: newBooking._id,
-                customId: newBooking.customId,
-                name: newBooking.name,
-                telephone: newBooking.telephone,
-                vehicleName: newBooking.vehicleName,
-                pickupLocation: newBooking.pickupLocation,
-                dropoffLocation: newBooking.dropoffLocation,
-                tripType: newBooking.tripType,
-                createdAt: newBooking.createdAt,
-            },
-        });
-
         res.status(201).json(newBooking);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -182,11 +166,6 @@ router.patch('/:id/pick', async (req, res) => {
 
         booking.employeeName = employeeName;
         await booking.save();
-
-        await publishStaffCountsEvent('booking:updated', {
-            bookingId: booking._id,
-            action: 'picked',
-        });
 
         res.json({ message: 'Lead picked successfully', booking });
     } catch (err) {
@@ -230,11 +209,6 @@ router.patch('/:id/viewed', async (req, res) => {
         booking.isViewed = true;
         await booking.save();
 
-        await publishStaffCountsEvent('booking:updated', {
-            bookingId: booking._id,
-            action: 'viewed',
-        });
-
         res.json({ message: 'Marked as viewed', booking });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -245,9 +219,6 @@ router.patch('/:id/viewed', async (req, res) => {
 router.delete('/:id', async (req, res) => {
     try {
         await Booking.findByIdAndDelete(req.params.id);
-        await publishStaffCountsEvent('booking:deleted', {
-            bookingId: req.params.id,
-        });
         res.json({ message: 'Booking deleted' });
     } catch (err) {
         res.status(500).json({ message: err.message });

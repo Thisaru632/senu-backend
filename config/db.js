@@ -1,5 +1,4 @@
 const mongoose = require("mongoose");
-const dns = require("dns");
 
 const MONGO_URI = process.env.MONGO_URI;
 
@@ -44,24 +43,13 @@ async function connectDB() {
       socketTimeoutMS: 45000,
     };
 
-    cached.promise = mongoose.connect(MONGO_URI, opts).catch(async (err) => {
-      // Fallback to public DNS resolvers when local ISP/router DNS rejects MongoDB Atlas SRV lookups (e.g. querySrv EBADRESP on Windows)
-      if (err && /querySrv|EBADRESP|ECONNREFUSED|ETIMEOUT/i.test(err.message || "")) {
-        try {
-          dns.setServers(["8.8.8.8", "1.1.1.1"]);
-          return await mongoose.connect(MONGO_URI, opts);
-        } catch (retryErr) {
-          cached.promise = null;
-          cached.conn = null;
-          throw retryErr;
-        }
-      }
+    cached.promise = mongoose.connect(MONGO_URI, opts).then((mongooseInstance) => {
+      console.log("MongoDB Connected Successfully");
+      return mongooseInstance;
+    }).catch((err) => {
       cached.promise = null;
       cached.conn = null;
       throw err;
-    }).then((mongooseInstance) => {
-      console.log("MongoDB Connected Successfully");
-      return mongooseInstance;
     });
   }
 

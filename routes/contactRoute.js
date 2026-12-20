@@ -1,7 +1,6 @@
 const express = require('express');
 const router = express.Router();
 const Contact = require('../models/Contact');
-const { publishStaffCountsEvent } = require('../utils/realtime');
 
 // GET all contact messages
 router.get('/', async (req, res) => {
@@ -50,10 +49,6 @@ router.get('/:id', async (req, res) => {
         if (contact.status === 'new') {
             contact.status = 'read';
             await contact.save();
-            await publishStaffCountsEvent('contact:updated', {
-                contactId: contact._id,
-                action: 'read',
-            });
         }
 
         res.json(contact);
@@ -86,16 +81,6 @@ router.post('/', async (req, res) => {
 
     try {
         const newContact = await contact.save();
-
-        // Publish real-time contact notification (updates unread badge without triggering booking popup)
-        await publishStaffCountsEvent('contact:created', {
-            contact: {
-                _id: newContact._id,
-                fullName: newContact.fullName,
-                reason: newContact.reason,
-                createdAt: newContact.createdAt,
-            },
-        });
 
         // TODO: Send email notification to admin
         // TODO: Send confirmation email to user
@@ -143,11 +128,6 @@ router.patch('/:id/status', async (req, res) => {
 
         await contact.save();
 
-        await publishStaffCountsEvent('contact:updated', {
-            contactId: contact._id,
-            action: 'status',
-        });
-
         res.json({
             message: 'Status updated successfully',
             contact
@@ -179,11 +159,6 @@ router.patch('/:id/pick', async (req, res) => {
 
         await contact.save();
 
-        await publishStaffCountsEvent('contact:updated', {
-            contactId: contact._id,
-            action: 'picked',
-        });
-
         res.json({ message: 'Lead picked successfully', contact });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -209,10 +184,6 @@ router.put('/:id', async (req, res) => {
         });
 
         await contact.save();
-        await publishStaffCountsEvent('contact:updated', {
-            contactId: contact._id,
-            action: 'updated',
-        });
         res.json(contact);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -227,10 +198,6 @@ router.delete('/:id', async (req, res) => {
         if (!contact) {
             return res.status(404).json({ message: 'Contact message not found' });
         }
-
-        await publishStaffCountsEvent('contact:deleted', {
-            contactId: req.params.id,
-        });
 
         res.json({ message: 'Contact message deleted successfully' });
     } catch (err) {

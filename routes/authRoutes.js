@@ -11,12 +11,6 @@ const VehicleRegistration = require('../models/VehicleRegistration');
 const crypto = require('crypto');
 const router = express.Router();
 const { protect, superAdminOnly } = require('../middleware/authMiddleware');
-const {
-    createStaffTokenRequest,
-    getStaffNotificationCounts,
-    publishStaffCountsEvent,
-    getLivePresenceStaffIds,
-} = require('../utils/realtime');
 
 // Helper functions for date and time in configured timezone (default Asia/Colombo - UTC+5:30)
 const TIMEZONE = process.env.TIMEZONE || 'Asia/Colombo';
@@ -61,56 +55,6 @@ const generateToken = (id, role) => {
         expiresIn: expiry
     });
 };
-
-// @desc    Generate short-lived Ably token request for authenticated staff real-time channel
-// @route   GET /api/auth/ably-token | POST /api/auth/ably-token
-// @access  Private (Authenticated Active Staff Only)
-const handleAblyToken = async (req, res) => {
-    try {
-        const tokenRequest = await createStaffTokenRequest(req.user);
-        if (!tokenRequest) {
-            return res.status(503).json({
-                message: 'Real-time service is not configured on this server (missing ABLY_API_KEY).'
-            });
-        }
-        res.set('Cache-Control', 'private, no-store');
-        return res.json(tokenRequest);
-    } catch (error) {
-        console.error('[Realtime] Ably token generation error:', error.message);
-        return res.status(500).json({ message: 'Failed to generate real-time auth token' });
-    }
-};
-router.get('/ably-token', protect, handleAblyToken);
-router.post('/ably-token', protect, handleAblyToken);
-
-// @desc    One-shot staff portal summary (initial hydration & reconnect reconciliation)
-// @route   GET /api/auth/staff-summary
-// @access  Private (Authenticated Active Staff Only)
-router.get('/staff-summary', protect, async (req, res) => {
-    try {
-        const [counts, latestBookings] = await Promise.all([
-            getStaffNotificationCounts(),
-            Booking.find(
-                {},
-                '_id customId name telephone vehicleName pickupLocation dropoffLocation tripType createdAt'
-            )
-                .sort({ createdAt: -1 })
-                .limit(10)
-                .lean(),
-        ]);
-
-        res.set('Cache-Control', 'private, no-store');
-        return res.json({
-            notifications: counts.notifications,
-            pendingRegistrations: counts.pendingRegistrations,
-            unpickedLeads: counts.unpickedLeads,
-            latestBookings,
-        });
-    } catch (error) {
-        console.error('[StaffSummary] Error:', error.message);
-        return res.status(500).json({ message: error.message });
-    }
-});
 
 // Short-lived warm-instance cache for shared staff polling counts (15s TTL)
 const STAFF_POLL_CACHE_TTL_MS = 15 * 1000;
@@ -247,7 +191,6 @@ router.post('/notifications/mark-all-read', async (req, res) => {
             Contact.updateMany({ status: 'new' }, { status: 'read' }),
         ]);
         staffPollCache = { ts: 0, data: null };
-        await publishStaffCountsEvent('notifications:marked-all-read');
         res.json({ message: 'All notifications marked as read' });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -1596,15 +1539,12 @@ router.get('/employees', async (req, res) => {
             };
         }
 
-        // Check live Ably Presence first (polling-free); fall back to 2-minute DB lastActive if Ably is unavailable
-        const livePresenceIds = await getLivePresenceStaffIds();
-        if (!livePresenceIds) {
-            const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
-            await Staff.updateMany(
-                { lastActive: { $lt: threshold }, isOnline: true },
-                { isOnline: false }
-            );
-        }
+        // Automatically mark users as offline if no activity for 2 minutes
+        const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
+        await Staff.updateMany(
+            { lastActive: { $lt: threshold }, isOnline: true },
+            { isOnline: false }
+        );
 
         // Fetch all staff
         const staffList = await Staff.find({}, 'username fullName email role isOnline lastLogout createdAt lastActive').lean();
@@ -1638,7 +1578,7 @@ router.get('/employees', async (req, res) => {
                 name: staff.fullName || staff.username,
                 username: staff.username,
                 email: staff.email,
-                isOnline: livePresenceIds ? livePresenceIds.has(String(staff._id)) : (staff.isOnline || false),
+                isOnline: staff.isOnline || false,
                 lastLogout: staff.lastLogout || null,
                 total,
                 confirmed,
@@ -1683,22 +1623,14 @@ router.get('/employees', async (req, res) => {
 // @access  Private (Super Admin Only)
 router.get('/users', protect, superAdminOnly, async (req, res) => {
     try {
-        // Check live Ably Presence first (polling-free); fall back to 2-minute DB lastActive if Ably is unavailable
-        const livePresenceIds = await getLivePresenceStaffIds();
-        if (!livePresenceIds) {
-            const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
-            await Staff.updateMany(
-                { lastActive: { $lt: threshold }, isOnline: true },
-                { isOnline: false }
-            );
-        }
+        // Automatically mark users as offline if no activity for 2 minutes
+        const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
+        await Staff.updateMany(
+            { lastActive: { $lt: threshold }, isOnline: true },
+            { isOnline: false }
+        );
 
-        const users = await Staff.find({}, 'username fullName email role isOnline createdAt permissions status lastActive eNo').lean();
-        if (livePresenceIds) {
-            users.forEach((u) => {
-                u.isOnline = livePresenceIds.has(String(u._id));
-            });
-        }
+        const users = await Staff.find({}, 'username fullName email role isOnline createdAt permissions status lastActive eNo');
         res.json(users);
     } catch (error) {
         res.status(500).json({ message: error.message });
