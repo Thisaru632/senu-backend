@@ -51,6 +51,8 @@ router.get('/unpicked-count', async (req, res) => {
 // GET customer's own bookings
 router.get('/my-bookings', protectCustomer, async (req, res) => {
     try {
+        // A missing email cannot identify a customer's booking history.
+        if (typeof req.customer?.email !== 'string' || !req.customer.email.trim()) return res.json([]);
         const bookings = await Booking.find({ email: req.customer.email }).sort({ createdAt: -1 }).lean();
         res.json(bookings);
     } catch (err) {
@@ -74,7 +76,7 @@ router.post('/', async (req, res) => {
         name,
         telephone,
         additionalPhones,
-        email,
+        email: typeof email === "string" ? email.trim() || undefined : undefined,
         remark,
         matchedPackage,
         additionalHours,
