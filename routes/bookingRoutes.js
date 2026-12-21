@@ -4,6 +4,7 @@ const Booking = require('../models/Booking');
 const PromoCode = require('../models/PromoCode');
 
 const { protectCustomer } = require('../middleware/customerAuth');
+const { publishBookingCreated, publishBookingUpdated } = require('../utils/realtime');
 
 // GET all bookings
 router.get('/', async (req, res) => {
@@ -145,6 +146,8 @@ router.post('/', async (req, res) => {
             }
         }
 
+        await publishBookingCreated(newBooking);
+
         res.status(201).json(newBooking);
     } catch (err) {
         res.status(400).json({ message: err.message });
@@ -166,6 +169,8 @@ router.patch('/:id/pick', async (req, res) => {
 
         booking.employeeName = employeeName;
         await booking.save();
+
+        await publishBookingUpdated('picked', booking._id);
 
         res.json({ message: 'Lead picked successfully', booking });
     } catch (err) {
@@ -192,6 +197,8 @@ router.patch('/:id/status', async (req, res) => {
         }
         await booking.save();
 
+        await publishBookingUpdated('status', booking._id);
+
         res.json({ message: 'Status updated successfully', booking });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -209,6 +216,8 @@ router.patch('/:id/viewed', async (req, res) => {
         booking.isViewed = true;
         await booking.save();
 
+        await publishBookingUpdated('viewed', booking._id);
+
         res.json({ message: 'Marked as viewed', booking });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -219,6 +228,7 @@ router.patch('/:id/viewed', async (req, res) => {
 router.delete('/:id', async (req, res) => {
     try {
         await Booking.findByIdAndDelete(req.params.id);
+        await publishBookingUpdated('deleted', req.params.id);
         res.json({ message: 'Booking deleted' });
     } catch (err) {
         res.status(500).json({ message: err.message });

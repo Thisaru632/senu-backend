@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const mongoose = require('mongoose');
 const VehicleRegistration = require('../models/VehicleRegistration');
+const { publishVehicleRegistrationUpdated } = require('../utils/realtime');
 
 // Multer Memory Storage Configuration (for GridFS upload)
 const storage = multer.memoryStorage();
@@ -95,6 +96,8 @@ router.post('/', upload.array('busImages', 10), async (req, res) => {
 
         await newRegistration.save();
 
+        await publishVehicleRegistrationUpdated('created', newRegistration._id);
+
         res.status(201).json({
             message: 'Vehicle registration submitted successfully',
             registration: newRegistration
@@ -136,6 +139,7 @@ router.delete('/:id', async (req, res) => {
         }
 
         await VehicleRegistration.findByIdAndDelete(req.params.id);
+        await publishVehicleRegistrationUpdated('deleted', req.params.id);
         res.json({ message: 'Registration deleted successfully' });
     } catch (err) {
         res.status(500).json({ message: err.message });
@@ -160,6 +164,8 @@ router.patch('/:id/status', async (req, res) => {
 
         registration.status = status;
         await registration.save();
+
+        await publishVehicleRegistrationUpdated('status', registration._id);
 
         res.json({ message: `Registration ${status.toLowerCase()} successfully`, registration });
     } catch (err) {

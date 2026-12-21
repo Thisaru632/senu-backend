@@ -11,6 +11,13 @@ const VehicleRegistration = require('../models/VehicleRegistration');
 const crypto = require('crypto');
 const router = express.Router();
 const { protect, superAdminOnly } = require('../middleware/authMiddleware');
+const {
+    STAFF_CHANNEL,
+    computeFullStaffSnapshot,
+    createStaffTokenRequest,
+    publishNotificationsCleared,
+    getOnlineStaffFromPresence,
+} = require('../utils/realtime');
 
 // Helper functions for date and time in configured timezone (default Asia/Colombo - UTC+5:30)
 const TIMEZONE = process.env.TIMEZONE || 'Asia/Colombo';
@@ -55,6 +62,44 @@ const generateToken = (id, role) => {
         expiresIn: expiry
     });
 };
+
+// @desc    Issue scoped Ably TokenRequest for authenticated staff (subscribe + presence only)
+// @route   GET /api/auth/ably-token (and POST alias)
+// @access  Private (Authenticated active staff)
+const handleAblyToken = async (req, res) => {
+    try {
+        const tokenRequest = await createStaffTokenRequest(req.user);
+        if (!tokenRequest) {
+            return res.status(503).json({
+                message: 'Real-time service is not configured on this server',
+                code: 'ABLY_NOT_CONFIGURED',
+            });
+        }
+        res.set('Cache-Control', 'no-store');
+        res.set('X-Ably-Channel', STAFF_CHANNEL);
+        return res.json(tokenRequest);
+    } catch (error) {
+        console.error('[Realtime] Ably token error:', error.message);
+        return res.status(500).json({ message: 'Failed to generate real-time auth token' });
+    }
+};
+
+router.get('/ably-token', protect, handleAblyToken);
+router.post('/ably-token', protect, handleAblyToken);
+
+// @desc    Initial hydration & reconnect reconciliation snapshot from MongoDB (replaces recurring polling)
+// @route   GET /api/auth/staff-snapshot
+// @access  Private (Authenticated active staff)
+router.get('/staff-snapshot', protect, async (req, res) => {
+    try {
+        const snapshot = await computeFullStaffSnapshot();
+        res.set('Cache-Control', 'no-store');
+        return res.json(snapshot);
+    } catch (error) {
+        console.error('[Realtime] Staff snapshot error:', error.message);
+        return res.status(500).json({ message: error.message });
+    }
+});
 
 // Short-lived warm-instance cache for shared staff polling counts (15s TTL)
 const STAFF_POLL_CACHE_TTL_MS = 15 * 1000;
@@ -191,6 +236,7 @@ router.post('/notifications/mark-all-read', async (req, res) => {
             Contact.updateMany({ status: 'new' }, { status: 'read' }),
         ]);
         staffPollCache = { ts: 0, data: null };
+        await publishNotificationsCleared();
         res.json({ message: 'All notifications marked as read' });
     } catch (error) {
         res.status(500).json({ message: error.message });
@@ -1539,15 +1585,27 @@ router.get('/employees', async (req, res) => {
             };
         }
 
-        // Automatically mark users as offline if no activity for 2 minutes
-        const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
-        await Staff.updateMany(
-            { lastActive: { $lt: threshold }, isOnline: true },
-            { isOnline: false }
-        );
+        // Check live Ably Presence first (no 60s DB heartbeat needed); fall back to DB lastActive if Ably unavailable
+        const presenceOnlineSet = await getOnlineStaffFromPresence();
+        if (!presenceOnlineSet) {
+            const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes fallback
+            await Staff.updateMany(
+                { lastActive: { $lt: threshold }, isOnline: true },
+                { isOnline: false }
+            );
+        }
 
         // Fetch all staff
         const staffList = await Staff.find({}, 'username fullName email role isOnline lastLogout createdAt lastActive').lean();
+
+        const isStaffPresent = (staff) => {
+            if (!presenceOnlineSet) return staff.isOnline || false;
+            return (
+                presenceOnlineSet.has(String(staff._id).toLowerCase()) ||
+                (staff.email && presenceOnlineSet.has(String(staff.email).toLowerCase())) ||
+                (staff.username && presenceOnlineSet.has(String(staff.username).toLowerCase()))
+            );
+        };
 
         // Fetch stats for bookings
         const bookingStats = await Booking.aggregate([
@@ -1578,7 +1636,7 @@ router.get('/employees', async (req, res) => {
                 name: staff.fullName || staff.username,
                 username: staff.username,
                 email: staff.email,
-                isOnline: staff.isOnline || false,
+                isOnline: isStaffPresent(staff),
                 lastLogout: staff.lastLogout || null,
                 total,
                 confirmed,
@@ -1623,15 +1681,27 @@ router.get('/employees', async (req, res) => {
 // @access  Private (Super Admin Only)
 router.get('/users', protect, superAdminOnly, async (req, res) => {
     try {
-        // Automatically mark users as offline if no activity for 2 minutes
-        const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes
-        await Staff.updateMany(
-            { lastActive: { $lt: threshold }, isOnline: true },
-            { isOnline: false }
-        );
+        // Check live Ably Presence first; fall back to DB lastActive if Ably unavailable
+        const presenceOnlineSet = await getOnlineStaffFromPresence();
+        if (!presenceOnlineSet) {
+            const threshold = new Date(Date.now() - 2 * 60 * 1000); // 2 minutes fallback
+            await Staff.updateMany(
+                { lastActive: { $lt: threshold }, isOnline: true },
+                { isOnline: false }
+            );
+        }
 
-        const users = await Staff.find({}, 'username fullName email role isOnline createdAt permissions status lastActive eNo');
-        res.json(users);
+        const users = await Staff.find({}, 'username fullName email role isOnline createdAt permissions status lastActive eNo').lean();
+        const enrichedUsers = presenceOnlineSet
+            ? users.map((u) => ({
+                ...u,
+                isOnline:
+                    presenceOnlineSet.has(String(u._id).toLowerCase()) ||
+                    (u.email && presenceOnlineSet.has(String(u.email).toLowerCase())) ||
+                    (u.username && presenceOnlineSet.has(String(u.username).toLowerCase())),
+            }))
+            : users;
+        res.json(enrichedUsers);
     } catch (error) {
         res.status(500).json({ message: error.message });
     }
