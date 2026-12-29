@@ -8,11 +8,13 @@ const Customer = require('../models/Customer');
 const Booking = require('../models/Booking');
 const Contact = require('../models/Contact');
 const VehicleRegistration = require('../models/VehicleRegistration');
+const PushSubscription = require('../models/PushSubscription');
 const crypto = require('crypto');
 const router = express.Router();
 const { protect, superAdminOnly } = require('../middleware/authMiddleware');
 const {
     STAFF_CHANNEL,
+    getVapidPublicKey,
     computeFullStaffSnapshot,
     createStaffTokenRequest,
     publishNotificationsCleared,
@@ -86,6 +88,69 @@ const handleAblyToken = async (req, res) => {
 
 router.get('/ably-token', protect, handleAblyToken);
 router.post('/ably-token', protect, handleAblyToken);
+
+// @desc    Return VAPID public key for Browser Web Push subscription
+// @route   GET /api/auth/push-public-key
+// @access  Private (Authenticated active staff)
+router.get('/push-public-key', protect, (req, res) => {
+    const publicKey = getVapidPublicKey();
+    if (!publicKey) {
+        return res.status(503).json({
+            message: 'Web Push is not configured on this server',
+            code: 'VAPID_NOT_CONFIGURED',
+        });
+    }
+    res.set('Cache-Control', 'no-store');
+    return res.json({ publicKey });
+});
+
+// @desc    Save or update an authenticated staff member's Browser Web Push subscription
+// @route   POST /api/auth/push-subscribe
+// @access  Private (Authenticated active staff)
+router.post('/push-subscribe', protect, async (req, res) => {
+    try {
+        const { subscription } = req.body || {};
+        if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+            return res.status(400).json({ message: 'Invalid push subscription payload' });
+        }
+
+        await PushSubscription.findOneAndUpdate(
+            { endpoint: subscription.endpoint },
+            {
+                staffId: req.user._id,
+                staffEmail: req.user.email || req.user.username || '',
+                endpoint: subscription.endpoint,
+                keys: {
+                    p256dh: subscription.keys.p256dh,
+                    auth: subscription.keys.auth,
+                },
+                userAgent: req.headers['user-agent'] || '',
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        );
+
+        return res.json({ subscribed: true });
+    } catch (error) {
+        console.error('[WebPush] Subscribe error:', error.message);
+        return res.status(500).json({ message: 'Failed to save push subscription' });
+    }
+});
+
+// @desc    Remove a staff member's Browser Web Push subscription (e.g., on logout)
+// @route   POST /api/auth/push-unsubscribe
+// @access  Private (Authenticated active staff)
+router.post('/push-unsubscribe', protect, async (req, res) => {
+    try {
+        const { endpoint } = req.body || {};
+        if (endpoint) {
+            await PushSubscription.deleteOne({ endpoint, staffId: req.user._id });
+        }
+        return res.json({ unsubscribed: true });
+    } catch (error) {
+        console.error('[WebPush] Unsubscribe error:', error.message);
+        return res.status(500).json({ message: 'Failed to remove push subscription' });
+    }
+});
 
 // @desc    Initial hydration & reconnect reconciliation snapshot from MongoDB (replaces recurring polling)
 // @route   GET /api/auth/staff-snapshot
