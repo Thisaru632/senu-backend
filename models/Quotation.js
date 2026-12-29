@@ -54,6 +54,10 @@ const quotationSchema = new mongoose.Schema({
         default: '0.00',
         trim: true,
     },
+    subtotal: {
+        type: Number,
+        default: 0,
+    },
     amount: {
         type: Number,
         required: true,

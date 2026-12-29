@@ -11,32 +11,62 @@ let vapidConfigured = false;
 let warnedMissingVapid = false;
 
 function getVapidPublicKey() {
-    const pub = process.env.VAPID_PUBLIC_KEY;
-    return pub && pub.trim() ? pub.trim() : null;
+    return (process.env.VAPID_PUBLIC_KEY || '').trim() || null;
 }
 
 /**
- * Lazily configures web-push VAPID details from environment variables.
- * Returns true if configured, false safely if keys are missing.
+ * Lazily configures web-push VAPID details.
+ * Returns true if ready to send Web Push notifications, false otherwise.
  */
-function ensureVapidConfigured() {
-    if (vapidConfigured) return true;
-
-    const publicKey = process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PUBLIC_KEY.trim();
-    const privateKey = process.env.VAPID_PRIVATE_KEY && process.env.VAPID_PRIVATE_KEY.trim();
-    const subject = (process.env.VAPID_SUBJECT && process.env.VAPID_SUBJECT.trim()) || 'mailto:admin@senutours.lk';
+function ensureWebPushConfigured() {
+    const publicKey = (process.env.VAPID_PUBLIC_KEY || '').trim();
+    const privateKey = (process.env.VAPID_PRIVATE_KEY || '').trim();
+    const subject = (process.env.VAPID_SUBJECT || 'mailto:admin@senutours.lk').trim();
 
     if (!publicKey || !privateKey) {
         if (!warnedMissingVapid) {
             warnedMissingVapid = true;
-            console.warn('[WebPush] VAPID_PUBLIC_KEY or VAPID_PRIVATE_KEY is not configured; push notifications are disabled.');
+            console.warn('[WebPush] VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY not configured; push notifications disabled.');
         }
         return false;
     }
 
-    webpush.setVapidDetails(subject, publicKey, privateKey);
-    vapidConfigured = true;
+    if (!vapidConfigured) {
+        webpush.setVapidDetails(subject, publicKey, privateKey);
+        vapidConfigured = true;
+    }
     return true;
+}
+
+/**
+ * Upserts a staff browser Web Push subscription in MongoDB.
+ */
+async function savePushSubscription(subscription, staffId, userAgent = '') {
+    if (!subscription || !subscription.endpoint || !subscription.keys?.p256dh || !subscription.keys?.auth) {
+        throw new Error('Invalid push subscription payload');
+    }
+
+    return PushSubscription.findOneAndUpdate(
+        { endpoint: subscription.endpoint },
+        {
+            endpoint: subscription.endpoint,
+            keys: {
+                p256dh: subscription.keys.p256dh,
+                auth: subscription.keys.auth,
+            },
+            staffId: staffId || undefined,
+            userAgent: String(userAgent || '').slice(0, 300),
+        },
+        { upsert: true, new: true, setDefaultsOnInsert: true }
+    );
+}
+
+/**
+ * Removes a browser push subscription (e.g., on logout or unsubscribe).
+ */
+async function removePushSubscription(endpoint) {
+    if (!endpoint) return;
+    await PushSubscription.deleteOne({ endpoint });
 }
 
 /**
@@ -89,29 +119,28 @@ async function computeFullStaffSnapshot() {
 }
 
 /**
- * Sends a Web Push notification payload to all subscribed staff browsers in parallel.
- * Automatically removes expired/unsubscribed endpoints (404/410).
- * Never throws so business operations (booking/contact creation) are never impacted.
+ * Safe Web Push broadcaster to all subscribed staff browsers.
+ * Never throws; automatically cleans up expired (404/410) subscriptions.
  */
 async function publishStaffEvent(eventName, payload) {
     try {
-        if (!ensureVapidConfigured()) return false;
+        if (!ensureWebPushConfigured()) return false;
 
-        const subscriptions = await PushSubscription.find({}).lean();
+        const subscriptions = await PushSubscription.find({}, 'endpoint keys').lean();
         if (!subscriptions || subscriptions.length === 0) return false;
 
         const eventId = crypto.randomUUID
             ? crypto.randomUUID()
             : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
-        const messageBody = JSON.stringify({
-            eventName,
+        const message = JSON.stringify({
+            event: eventName,
+            ...payload,
             eventId,
             publishedAt: new Date().toISOString(),
-            ...payload,
         });
 
-        const staleIds = [];
+        const expiredEndpoints = [];
 
         await Promise.allSettled(
             subscriptions.map(async (sub) => {
@@ -121,25 +150,22 @@ async function publishStaffEvent(eventName, payload) {
                             endpoint: sub.endpoint,
                             keys: sub.keys,
                         },
-                        messageBody,
-                        {
-                            TTL: 300, // 5 minutes
-                            urgency: eventName === 'booking.created' ? 'high' : 'normal',
-                        }
+                        message,
+                        { TTL: 60 }
                     );
                 } catch (err) {
-                    const statusCode = err && err.statusCode;
+                    const statusCode = err?.statusCode;
                     if (statusCode === 404 || statusCode === 410) {
-                        staleIds.push(sub._id);
+                        expiredEndpoints.push(sub.endpoint);
                     } else {
-                        console.warn(`[WebPush] Failed to push "${eventName}" to ${sub.staffEmail || sub.staffId}:`, err?.message || err);
+                        console.warn(`[WebPush] Failed to deliver "${eventName}" to endpoint:`, statusCode || err?.message);
                     }
                 }
             })
         );
 
-        if (staleIds.length > 0) {
-            await PushSubscription.deleteMany({ _id: { $in: staleIds } }).catch(() => {});
+        if (expiredEndpoints.length > 0) {
+            await PushSubscription.deleteMany({ endpoint: { $in: expiredEndpoints } }).catch(() => {});
         }
 
         return true;
@@ -151,7 +177,7 @@ async function publishStaffEvent(eventName, payload) {
 
 async function publishBookingCreated(booking) {
     try {
-        if (!ensureVapidConfigured()) return false;
+        if (!ensureWebPushConfigured()) return false;
         const counts = await computeStaffCounts();
         const summary = {
             _id: String(booking._id),
@@ -167,12 +193,6 @@ async function publishBookingCreated(booking) {
         return await publishStaffEvent('booking.created', {
             booking: summary,
             counts,
-            notification: {
-                title: 'New Booking Lead!',
-                body: `${booking.name || 'A customer'} has just requested a booking.`,
-                url: '/staff/leads',
-                tag: `booking-${summary._id}`,
-            },
         });
     } catch (err) {
         console.error('[WebPush] publishBookingCreated error:', err?.message || err);
@@ -180,16 +200,24 @@ async function publishBookingCreated(booking) {
     }
 }
 
-// Silent update events do not send Web Push so Chrome's userVisibleOnly policy never
-// shows "This site has been updated in the background" when staff tabs are closed.
-// Open tabs update counts locally + across tabs via BroadcastChannel and hydrate on load.
-async function publishBookingUpdated() {
-    return true;
+async function publishBookingUpdated(reason, bookingId) {
+    try {
+        if (!ensureWebPushConfigured()) return false;
+        const counts = await computeStaffCounts();
+        return await publishStaffEvent('booking.updated', {
+            reason,
+            bookingId: bookingId ? String(bookingId) : undefined,
+            counts,
+        });
+    } catch (err) {
+        console.error('[WebPush] publishBookingUpdated error:', err?.message || err);
+        return false;
+    }
 }
 
 async function publishContactCreated(contact) {
     try {
-        if (!ensureVapidConfigured()) return false;
+        if (!ensureWebPushConfigured()) return false;
         const counts = await computeStaffCounts();
         const summary = {
             _id: String(contact._id),
@@ -200,12 +228,6 @@ async function publishContactCreated(contact) {
         return await publishStaffEvent('contact.created', {
             contact: summary,
             counts,
-            notification: {
-                title: 'New Contact Inquiry',
-                body: `${contact.fullName || 'Someone'} sent a message.`,
-                url: '/staff/contacts',
-                tag: `contact-${summary._id}`,
-            },
         });
     } catch (err) {
         console.error('[WebPush] publishContactCreated error:', err?.message || err);
@@ -213,16 +235,45 @@ async function publishContactCreated(contact) {
     }
 }
 
-async function publishContactUpdated() {
-    return true;
+async function publishContactUpdated(reason, contactId) {
+    try {
+        if (!ensureWebPushConfigured()) return false;
+        const counts = await computeStaffCounts();
+        return await publishStaffEvent('contact.updated', {
+            reason,
+            contactId: contactId ? String(contactId) : undefined,
+            counts,
+        });
+    } catch (err) {
+        console.error('[WebPush] publishContactUpdated error:', err?.message || err);
+        return false;
+    }
 }
 
 async function publishNotificationsCleared() {
-    return true;
+    try {
+        if (!ensureWebPushConfigured()) return false;
+        const counts = await computeStaffCounts();
+        return await publishStaffEvent('notifications.cleared', { counts });
+    } catch (err) {
+        console.error('[WebPush] publishNotificationsCleared error:', err?.message || err);
+        return false;
+    }
 }
 
-async function publishVehicleRegistrationUpdated() {
-    return true;
+async function publishVehicleRegistrationUpdated(reason, registrationId) {
+    try {
+        if (!ensureWebPushConfigured()) return false;
+        const counts = await computeStaffCounts();
+        return await publishStaffEvent('vehicle-registration.updated', {
+            reason,
+            registrationId: registrationId ? String(registrationId) : undefined,
+            counts,
+        });
+    } catch (err) {
+        console.error('[WebPush] publishVehicleRegistrationUpdated error:', err?.message || err);
+        return false;
+    }
 }
 
 // Legacy compatibility stubs (Ably removed in favor of Browser Web Push)
@@ -237,7 +288,8 @@ async function getOnlineStaffFromPresence() {
 module.exports = {
     STAFF_CHANNEL,
     getVapidPublicKey,
-    ensureVapidConfigured,
+    savePushSubscription,
+    removePushSubscription,
     computeStaffCounts,
     computeFullStaffSnapshot,
     createStaffTokenRequest,

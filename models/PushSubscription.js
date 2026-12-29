@@ -2,30 +2,20 @@ const mongoose = require('mongoose');
 
 const pushSubscriptionSchema = new mongoose.Schema(
     {
-        staffId: {
-            type: mongoose.Schema.Types.ObjectId,
-            ref: 'Staff',
-            required: true,
-            index: true,
-        },
-        staffEmail: {
-            type: String,
-            trim: true,
-        },
         endpoint: {
             type: String,
             required: true,
             unique: true,
+            index: true,
         },
         keys: {
-            p256dh: {
-                type: String,
-                required: true,
-            },
-            auth: {
-                type: String,
-                required: true,
-            },
+            p256dh: { type: String, required: true },
+            auth: { type: String, required: true },
+        },
+        staffId: {
+            type: mongoose.Schema.Types.ObjectId,
+            ref: 'Staff',
+            index: true,
         },
         userAgent: {
             type: String,
@@ -35,4 +25,6 @@ const pushSubscriptionSchema = new mongoose.Schema(
     { timestamps: true }
 );
 
-module.exports = mongoose.model('PushSubscription', pushSubscriptionSchema);
+module.exports =
+    mongoose.models.PushSubscription ||
+    mongoose.model('PushSubscription', pushSubscriptionSchema);

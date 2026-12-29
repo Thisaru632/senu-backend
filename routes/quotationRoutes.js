@@ -59,9 +59,17 @@ router.post('/', async (req, res) => {
             return res.status(400).json({ message: 'Quotation No, Date, Bill To, and at least one Vehicle are required' });
         }
 
-        const subtotalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+        const parsedSubtotal = Number(req.body.subtotal);
+        const subtotalAmount =
+            req.body.subtotal !== undefined && req.body.subtotal !== '' && !isNaN(parsedSubtotal)
+                ? Math.max(0, parsedSubtotal)
+                : 0;
         const discountVal = Math.max(0, Number(req.body.discount) || 0);
-        const finalTotal = Math.max(0, subtotalAmount - discountVal);
+        const parsedTotal = Number(req.body.amount);
+        const finalTotal =
+            req.body.amount !== undefined && req.body.amount !== '' && !isNaN(parsedTotal)
+                ? Math.max(0, parsedTotal)
+                : 0;
         const terms = Array.isArray(req.body.termsAndConditions)
             ? req.body.termsAndConditions.map((t) => String(t).trim()).filter(Boolean)
             : [];
@@ -79,6 +87,7 @@ router.post('/', async (req, res) => {
             vehicle: items.map((it) => it.vehicle).join(', '),
             extraKm: first.extraKm,
             extraHrs: first.extraHrs,
+            subtotal: subtotalAmount,
             amount: finalTotal,
             discount: discountVal,
             termsAndConditions: terms,
@@ -100,9 +109,17 @@ router.put('/:id', async (req, res) => {
         if (items.length === 0) {
             return res.status(400).json({ message: 'At least one Vehicle is required' });
         }
-        const subtotalAmount = items.reduce((sum, it) => sum + (Number(it.amount) || 0), 0);
+        const parsedSubtotal = Number(req.body.subtotal);
+        const subtotalAmount =
+            req.body.subtotal !== undefined && req.body.subtotal !== '' && !isNaN(parsedSubtotal)
+                ? Math.max(0, parsedSubtotal)
+                : 0;
         const discountVal = Math.max(0, Number(req.body.discount) || 0);
-        const finalTotal = Math.max(0, subtotalAmount - discountVal);
+        const parsedTotal = Number(req.body.amount);
+        const finalTotal =
+            req.body.amount !== undefined && req.body.amount !== '' && !isNaN(parsedTotal)
+                ? Math.max(0, parsedTotal)
+                : 0;
         const terms = Array.isArray(req.body.termsAndConditions)
             ? req.body.termsAndConditions.map((t) => String(t).trim()).filter(Boolean)
             : [];
@@ -122,6 +139,7 @@ router.put('/:id', async (req, res) => {
                 vehicle: items.map((it) => it.vehicle).join(', '),
                 extraKm: first.extraKm,
                 extraHrs: first.extraHrs,
+                subtotal: subtotalAmount,
                 amount: finalTotal,
                 discount: discountVal,
                 termsAndConditions: terms,
